@@ -1,6 +1,9 @@
 # TEWA-1108V (BCM68560_B1) only. Supersedes the inherited Realtek workflow.
 name: TEWA-1108V flash bundle
 on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/openwrt-builder.yml']
   workflow_dispatch:
     inputs:
       firmware:
@@ -17,14 +20,14 @@ concurrency:
   group: tewa-1108v-${{ github.ref }}
   cancel-in-progress: false
 env:
-  PACKAGES_REF: d27a6c960d2dc33b4d8824bb38f8db5716f1d531
-  UBOOT_REF: 98c29fabf940e38bb7c02752cce1db5937bb1d59
-  MIGRATION_REF: 342494764cba6cab59225812119691e9c18999d2
-  FACTORY_REF: eacd6911ebb8db5b1a6e20f30c9237e671d8002f
+  PACKAGES_REF: 954e50a4cac85d7bdb25fb094e5a75a2ec9a4713
+  UBOOT_REF: 7d06bc4acc59b6a00bba7957705abcc99125ecd2
+  MIGRATION_REF: 3c09beb38e108628f4b6830d9093d7df8862612b
+  FACTORY_REF: c358e01265cdd15a2e23f2a02d8e94887a085b40
 
 jobs:
   firmware:
-    if: inputs.firmware
+    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream optical LOS fix') || (github.event_name == 'workflow_dispatch' && inputs.firmware)
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -50,6 +53,9 @@ jobs:
           ./scripts/feeds update -a
           test "$(git -C feeds/bcm685xx rev-parse HEAD)" = "$PACKAGES_REF"
           ./scripts/feeds install -a
+          # Confirm the upstream TEWA GN28L97B fix is in the selected board source.
+          grep -F 'brcm,los-gpio-is-sd;' target/linux/bcmbca/dts/bcm6856-tianyi-tewa-1108v.dts
+          grep -F 'brcm,i2c-rx-los-is-sd;' target/linux/bcmbca/dts/bcm6856-tianyi-tewa-1108v.dts
           cp configs/bcm685xx.config .config
           make defconfig
           grep -qx 'CONFIG_TARGET_bcmbca_generic_DEVICE_tianyi_tewa_1108v=y' .config
@@ -100,7 +106,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
   tools:
-    if: inputs.tools
+    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream optical LOS fix') || (github.event_name == 'workflow_dispatch' && inputs.tools)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -182,7 +188,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   windows-factory:
-    if: inputs.tools
+    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream optical LOS fix') || (github.event_name == 'workflow_dispatch' && inputs.tools)
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -207,7 +213,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   bundle:
-    if: inputs.firmware && inputs.tools
+    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream optical LOS fix') || (github.event_name == 'workflow_dispatch' && inputs.firmware && inputs.tools)
     needs: [firmware, tools, windows-factory]
     runs-on: ubuntu-24.04
     steps:
