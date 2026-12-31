@@ -17,10 +17,10 @@ concurrency:
   group: tewa-1108v-${{ github.ref }}
   cancel-in-progress: false
 env:
-  PACKAGES_REF: b6fef76eda49ae7d3be26ab4fe7ebeaa57f9b522
-  UBOOT_REF: dde8764251af4e2dd843e82186416df6402ab51f
-  MIGRATION_REF: be86babae6598acfa75410e9afcbfb5fae3bf01a
-  FACTORY_REF: f0364b2feb73e373175ede373e04d78901ed31ed
+  PACKAGES_REF: d27a6c960d2dc33b4d8824bb38f8db5716f1d531
+  UBOOT_REF: 98c29fabf940e38bb7c02752cce1db5937bb1d59
+  MIGRATION_REF: 342494764cba6cab59225812119691e9c18999d2
+  FACTORY_REF: eacd6911ebb8db5b1a6e20f30c9237e671d8002f
 
 jobs:
   firmware:
