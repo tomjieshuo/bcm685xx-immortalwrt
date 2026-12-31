@@ -1,0 +1,80 @@
+name: Publish TEWA-1108V build 3
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/publish-build-3.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'tomjieshuo/bcm685xx-immortalwrt'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: '53015043071'
+      BUILD_SHA: 2cbac817ac2875ed5c8a24f8e91d1d827d94c874
+      TAG: tewa-1108v-20270101
+    steps:
+      - name: Verify original build identity
+        run: |
+          set -euo pipefail
+          gh run view "$BUILD_RUN" --json conclusion,headSha --jq '.conclusion + " " + .headSha' | grep -Fx "success $BUILD_SHA"
+          gh api repos/$GH_REPO/actions/artifacts/18353967323 | jq -e '.id == 18353967323 and .workflow_run.id == 53015043071 and .workflow_run.head_sha == "2cbac817ac2875ed5c8a24f8e91d1d827d94c874" and .digest == "sha256:61567571c19f9bf8e6a658497a39d7c9bca14af1dbad3df2bb71f95240db3866" and .expired == false'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: TEWA-1108V-complete-flash-bundle
+          path: bundle
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Verify and publish release
+        run: |
+          set -euo pipefail
+          cd bundle
+          sha256sum -c SHA256SUMS
+          test "$(find . -maxdepth 1 -type f | wc -l)" = 16
+          for pkg in kmod-bcm6856-sys kmod-bcm6856-rnr-offload kmod-bcm6856-pon kmod-bcm6856-fxs bcm6856-pon bcm6856-fxs-sip bcm6856-fxs-h248 luci-app-bcm6856-pon luci-app-bcm6856-fxs; do
+            grep -E "^$pkg[[:space:]]" immortalwrt-bcmbca-generic-tianyi_tewa_1108v.manifest
+          done
+          test -s u-boot.bin
+          test -s bcm685xx-migration-tools
+          test -s bcm685xx-factory
+          test -s bcm685xx-factory.exe
+          test -s immortalwrt-bcmbca-generic-tianyi_tewa_1108v-initramfs-recovery.itb
+          test -s immortalwrt-bcmbca-generic-tianyi_tewa_1108v-squashfs-sysupgrade.itb
+          grep -Fx 'immortalwrt 2cbac817ac2875ed5c8a24f8e91d1d827d94c874' firmware-sources.txt
+          grep -Fx 'packages 954e50a4cac85d7bdb25fb094e5a75a2ec9a4713' firmware-sources.txt
+          grep -Fx 'uboot 7d06bc4acc59b6a00bba7957705abcc99125ecd2' tools-sources.txt
+          grep -Fx 'migration-tools 3c09beb38e108628f4b6830d9093d7df8862612b' tools-sources.txt
+          grep -Fx 'factory c358e01265cdd15a2e23f2a02d8e94887a085b40' tools-sources.txt
+          grep -Fx 'CONFIG_TARGET_bcmbca_generic_DEVICE_tianyi_tewa_1108v=y' firmware.config
+          zip -q -r ../TEWA-1108V-complete-flash-bundle.zip .
+          cd ..
+          sha256sum TEWA-1108V-complete-flash-bundle.zip > TEWA-1108V-complete-flash-bundle.zip.sha256
+          cat > release-notes.md <<'EOF'
+          ## TEWA-1108V (BCM68560_B1, 2.5G) 第 3 次构建
+
+          原始构建：[Actions #3](https://github.com/tomjieshuo/bcm685xx-immortalwrt/actions/runs/53015043071)
+          全部四个任务成功，打包前及发布前文件 SHA256 均验证通过。
+
+          ZIP 包含正式固件、RAM recovery、专用 U-Boot、ARM64 迁移与工厂分区工具、Windows 工厂分区工具、固件包清单、源码版本和 SHA256SUMS。
+
+          **仅适用于 TEWA-1108V 对应硬件；尚未实机刷写验证。** 使用前核实设备和原厂分区布局，完整备份原厂数据并保存到另一台机器；factory.bin 必须由该设备自己的备份生成，不在通用包内。
+
+          ### 主要上游变化
+          - 针对 TEWA-1108V 的 GN28L97B 光模块有光却显示 LOS 的问题，上游修复接收信号检测极性与 OEM 激光门控极性；同步 PON/EPON MAC、OAM、OMCI 相关改进。
+          - 固件仍保留安全互锁，禁止强行解除。此版本仅完成 CI 构建校验，光纤线路上的注册与收发尚未实机验证。
+          - 延续统一单系统大分区布局。此前旧版用户切勿未核实布局直接 sysupgrade，先看 README、离线备份原厂数据。
+          - 上游固件源码：4ff17417f298300c48cbbeec7ecbf576cec16f54；真实构建提交见下方。发布标签指向发布时提交。
+
+          ### 对应源码（完整提交）
+          - [ImmortalWrt](https://github.com/tomjieshuo/bcm685xx-immortalwrt/tree/2cbac817ac2875ed5c8a24f8e91d1d827d94c874)
+          - [Packages](https://github.com/tomjieshuo/bcm685xx-packages/tree/954e50a4cac85d7bdb25fb094e5a75a2ec9a4713)
+          - [U-Boot](https://github.com/tomjieshuo/bcm685xx-uboot/tree/7d06bc4acc59b6a00bba7957705abcc99125ecd2)
+          - [Migration tools](https://github.com/tomjieshuo/bcm685xx-migration-tools/tree/3c09beb38e108628f4b6830d9093d7df8862612b)
+          - [Factory tool](https://github.com/tomjieshuo/bcm685xx-factory/tree/c358e01265cdd15a2e23f2a02d8e94887a085b40)
+          EOF
+          gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "TEWA-1108V | ImmortalWrt 6.18 | 2027-01-01" --notes-file release-notes.md \
+            TEWA-1108V-complete-flash-bundle.zip TEWA-1108V-complete-flash-bundle.zip.sha256
