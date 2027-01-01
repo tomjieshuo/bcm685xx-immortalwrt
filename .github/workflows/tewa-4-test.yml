@@ -1,0 +1,166 @@
+# Firmware-only test branch; does not change the formal release build number.
+name: TEWA-1108V 4-test RX isolation
+on:
+  push:
+    branches: ['test/tewa-1108v-4-test']
+    paths: ['.github/workflows/tewa-4-test.yml', 'test/tewa-4-test/**', 'configs/bcm685xx.config']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tewa-1108v-4-test
+  cancel-in-progress: false
+env:
+  PACKAGES_REF: 7d1ccb38e2cc72f6b9cc616ba42059486587fadc
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Free runner space before checkout
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force || true
+          df -h .
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang lld llvm gcc-multilib g++-multilib             libc6-dev-i386 ack asciidoc autoconf automake autopoint bison bzip2 ccache cmake cpio curl             device-tree-compiler flex gawk gettext git gperf help2man intltool libelf-dev libglib2.0-dev             libgmp-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libreadline-dev libssl-dev             libtool libyaml-dev libfuse-dev libjson-c-dev libgnutls28-dev             ninja-build patch pkgconf python3 python3-pyelftools python3-setuptools python3-dev             python3-pip python3-ply python3-docutils qemu-utils rsync scons squashfs-tools subversion             swig texinfo unzip wget xsltproc xxd zlib1g-dev zstd
+          sudo apt-get clean
+          df -h .
+      - name: Apply 4-test RX isolation patch and run host policy regression
+        run: |
+          set -eux
+          echo 'b34fec988589c59d384227341e8c4d833df7ee911a15f83ec0f85dc8e040b58  test/tewa-4-test/rx-isolation.patch' | sha256sum -c -
+          git apply --check test/tewa-4-test/rx-isolation.patch
+          git apply test/tewa-4-test/rx-isolation.patch
+          git diff --check
+          git diff --name-only | grep -Fx 'target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_xrdp_main.c'
+          D=target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp
+          cc -std=c11 -O2 -Wall -Wextra -Werror -I "$D" test/tewa-4-test/rx-policy-test.c -o "$RUNNER_TEMP/rx-policy-test"
+          "$RUNNER_TEMP/rx-policy-test"
+      - name: Configure pinned BCM685xx feed and board
+        run: |
+          set -eux
+          cp feeds.conf.default feeds.conf
+          sed -i "s|^src-git bcm685xx .*|src-git bcm685xx https://github.com/${{ github.repository_owner }}/bcm685xx-packages.git^${PACKAGES_REF}|" feeds.conf
+          ./scripts/feeds update -a
+          test "$(git -C feeds/bcm685xx rev-parse HEAD)" = "$PACKAGES_REF"
+          ./scripts/feeds install -a
+          # Confirm the upstream TEWA GN28L97B fix is in the selected board source.
+          grep -F 'brcm,los-gpio-is-sd;' target/linux/bcmbca/dts/bcm6856-tianyi-tewa-1108v.dts
+          grep -F 'brcm,i2c-rx-los-is-sd;' target/linux/bcmbca/dts/bcm6856-tianyi-tewa-1108v.dts
+          cp configs/bcm685xx.config .config
+          make defconfig
+          grep -qx 'CONFIG_TARGET_bcmbca_generic_DEVICE_tianyi_tewa_1108v=y' .config
+          grep -qx 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' .config
+          for pkg in kmod-bcm6856-sys kmod-bcm6856-rnr-offload kmod-bcm6856-pon kmod-bcm6856-fxs bcm6856-pon bcm6856-fxs-sip bcm6856-fxs-h248 luci-app-bcm6856-pon luci-app-bcm6856-fxs luci-app-bcm685xx-pon-bridge luci-app-bcm685xx-oc luci-i18n-bcm685xx-oc-zh-cn; do
+            grep -Fx "CONFIG_PACKAGE_${pkg}=y" .config
+          done
+      - name: Download and compile
+        run: |
+          set -o pipefail
+          make download -j8
+          make -j"$(nproc)" V=s 2>&1 | tee "$RUNNER_TEMP/firmware-build.log"
+      - name: Collect firmware files and verify package manifest
+        run: |
+          set -eux
+          shopt -s nullglob
+          out=bin/targets/bcmbca/generic
+          upgrade=("$out"/*tianyi_tewa_1108v*sysupgrade.itb)
+          recovery=("$out"/*tianyi_tewa_1108v*recovery.itb)
+          manifests=("$out"/*tianyi_tewa_1108v*.manifest)
+          if (( ${#manifests[@]} == 0 )); then manifests=("$out"/*.manifest); fi
+          test "${#upgrade[@]}" = 1
+          test "${#recovery[@]}" = 1
+          test "${#manifests[@]}" = 1
+          for pkg in kmod-bcm6856-sys kmod-bcm6856-rnr-offload kmod-bcm6856-pon kmod-bcm6856-fxs bcm6856-pon bcm6856-fxs-sip bcm6856-fxs-h248 luci-app-bcm6856-pon luci-app-bcm6856-fxs luci-app-bcm685xx-pon-bridge luci-app-bcm685xx-oc luci-i18n-bcm685xx-oc-zh-cn; do
+            grep -E "^${pkg}[[:space:]]" "${manifests[0]}"
+          done
+          # Verify the OC UI in the actual TEWA FIT squashfs, not just .config.
+          fdtget -t s "${upgrade[0]}" /images/rootfs-1 description | grep -F tianyi_tewa_1108v
+          pos="$(fdtget -t x "${upgrade[0]}" /images/rootfs-1 data-position)"
+          size="$(fdtget -t x "${upgrade[0]}" /images/rootfs-1 data-size)"
+          dd if="${upgrade[0]}" of="$RUNNER_TEMP/rootfs.squashfs" bs=1M iflag=skip_bytes,count_bytes skip="$((16#$pos))" count="$((16#$size))" status=none
+          unsquashfs -cat "$RUNNER_TEMP/rootfs.squashfs" usr/share/luci/menu.d/luci-app-bcm685xx-oc.json | grep -F 'admin/system/bcm685xx_oc'
+          unsquashfs -cat "$RUNNER_TEMP/rootfs.squashfs" etc/config/bcm685xx_oc > "$RUNNER_TEMP/oc-defaults"
+          grep -F "option persist '0'" "$RUNNER_TEMP/oc-defaults"
+          grep -F "option boost '0'" "$RUNNER_TEMP/oc-defaults"
+          grep -F "option max_freq_mhz '1500'" "$RUNNER_TEMP/oc-defaults"
+          mkdir -p out-firmware
+          cp "${upgrade[0]}" "${recovery[0]}" "${manifests[0]}" out-firmware/
+          cp .config out-firmware/firmware.config
+          cp feeds.conf out-firmware/feeds.conf
+          cp test/tewa-4-test/rx-isolation.patch test/tewa-4-test/rx-policy-test.c out-firmware/
+          {
+            echo "immortalwrt $(git rev-parse HEAD)"
+            echo "packages $(git -C feeds/bcm685xx rev-parse HEAD)"
+            sha256sum test/tewa-4-test/rx-isolation.patch
+          } > out-firmware/firmware-sources.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: TEWA-1108V-4-test-firmware
+          path: out-firmware
+          if-no-files-found: error
+          retention-days: 7
+      - name: Save failed firmware log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: firmware-build-log
+          path: ${{ runner.temp }}/firmware-build.log
+          if-no-files-found: ignore
+          retention-days: 3
+  publish:
+    needs: firmware
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: TEWA-1108V-4-test-firmware
+          path: bundle
+      - name: Validate and publish experimental firmware (not a complete flash bundle)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euxo pipefail
+          cd bundle
+          shopt -s nullglob
+          upgrade=(*tianyi_tewa_1108v*sysupgrade.itb)
+          recovery=(*tianyi_tewa_1108v*recovery.itb)
+          manifest=(*tianyi_tewa_1108v*.manifest)
+          test "${#upgrade[@]}" = 1
+          test "${#recovery[@]}" = 1
+          test "${#manifest[@]}" = 1
+          grep -E '^luci-app-bcm685xx-oc[[:space:]]' "${manifest[0]}"
+          grep -F "$GITHUB_SHA" firmware-sources.txt
+          cat > README-4-test.txt <<'TXT'
+          TEWA-1108V 2.5G (BCM68560_B1), experimental 4-test, not formal v5.
+          Based on 4th build c63a25f (upstream 5713092, packages 7d1ccb3).
+          RX-only experiment: gate EPON ordinary VIQ6 until link up + pon0 open;
+          keep VIQ13 for discovery/control. Includes read-only VIQ diagnostics
+          and BCM CPU UI with stock 1500 MHz, boost=0 and persist=0 defaults.
+          No U-Boot, factory, calibration, PON TX or laser interlock changes.
+          Full hardware and IMS/PON operation are NOT verified. Verify layout
+          and back up working firmware & device-specific factory data first.
+          Keep laser disabled during RX diagnostics. If LAN fails or any
+          laser state changes, disconnect fiber and stop. Use TTL logs.
+          Existing release #4 (20270101-2) remains the complete-flash bundle.
+          TXT
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          sha256sum -c SHA256SUMS
+          zip -9 ../TEWA-1108V-4-test-firmware.zip -- *
+          cd ..
+          sha256sum TEWA-1108V-4-test-firmware.zip > TEWA-1108V-4-test-firmware.zip.sha256
+          tag="tewa-1108v-4-test"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            tag="tewa-1108v-4-test-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          fi
+          gh release create "$tag" TEWA-1108V-4-test-firmware.zip TEWA-1108V-4-test-firmware.zip.sha256 --target "$GITHUB_SHA" --prerelease --title "TEWA-1108V 4-test (EPON RX isolation)" --notes-file bundle/README-4-test.txt
