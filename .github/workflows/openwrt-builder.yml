@@ -20,14 +20,14 @@ concurrency:
   group: tewa-1108v-${{ github.ref }}
   cancel-in-progress: false
 env:
-  PACKAGES_REF: 954e50a4cac85d7bdb25fb094e5a75a2ec9a4713
+  PACKAGES_REF: 7d1ccb38e2cc72f6b9cc616ba42059486587fadc
   UBOOT_REF: 7d06bc4acc59b6a00bba7957705abcc99125ecd2
-  MIGRATION_REF: 3c09beb38e108628f4b6830d9093d7df8862612b
+  MIGRATION_REF: 7d4fcc6993ec9c2e7405db116d89864d46625fcf
   FACTORY_REF: c358e01265cdd15a2e23f2a02d8e94887a085b40
 
 jobs:
   firmware:
-    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream optical LOS fix') || (github.event_name == 'workflow_dispatch' && inputs.firmware)
+    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream EPON OAM fixes') || (github.event_name == 'workflow_dispatch' && inputs.firmware)
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -106,7 +106,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
   tools:
-    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream optical LOS fix') || (github.event_name == 'workflow_dispatch' && inputs.tools)
+    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream EPON OAM fixes') || (github.event_name == 'workflow_dispatch' && inputs.tools)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -188,7 +188,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   windows-factory:
-    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream optical LOS fix') || (github.event_name == 'workflow_dispatch' && inputs.tools)
+    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream EPON OAM fixes') || (github.event_name == 'workflow_dispatch' && inputs.tools)
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -213,7 +213,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   bundle:
-    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream optical LOS fix') || (github.event_name == 'workflow_dispatch' && inputs.firmware && inputs.tools)
+    if: (github.event_name == 'push' && github.event.head_commit.message == 'Build TEWA-1108V with upstream EPON OAM fixes') || (github.event_name == 'workflow_dispatch' && inputs.firmware && inputs.tools)
     needs: [firmware, tools, windows-factory]
     runs-on: ubuntu-24.04
     steps:
