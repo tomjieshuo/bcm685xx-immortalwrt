@@ -1,0 +1,144 @@
+diff --git a/target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_debug.c b/target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_debug.c
+index df923de..6d82b3c 100644
+--- a/target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_debug.c
++++ b/target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_debug.c
+@@ -489,6 +489,16 @@ static int bcm6856_wan_status_show(struct seq_file *s, void *unused)
+ 		   readl_relaxed(disp + BCM6856_DSPTCHR_QDES_HEAD(0)),
+ 		   readl_relaxed(disp + BCM6856_DSPTCHR_QDES_HEAD(6)),
+ 		   readl_relaxed(disp + BCM6856_DSPTCHR_QDES_HEAD(7)));
++	seq_printf(s, "TEWA4TEST RX gate: VIQ6=%u VIQ13=%u LIM13=0x%08x CRDT13=0x%08x QDES13=0x%03x QTAIL6=0x%03x QTAIL13=0x%03x QCOUNT6=%u QCOUNT13=%u\n",
++		   !!(readl_relaxed(disp + BCM6856_DSPTCHR_VQ_EN) & BIT(6)),
++		   !!(readl_relaxed(disp + BCM6856_DSPTCHR_VQ_EN) & BIT(13)),
++		   readl_relaxed(disp + BCM6856_DSPTCHR_Q_LIMITS(13)),
++		   readl_relaxed(disp + BCM6856_DSPTCHR_CRDT_CFG(13)),
++		   readl_relaxed(disp + BCM6856_DSPTCHR_QDES_HEAD(13)),
++		   readl_relaxed(disp + BCM6856_DSPTCHR_QDES_TAIL(6)),
++		   readl_relaxed(disp + BCM6856_DSPTCHR_QDES_TAIL(13)),
++		   readl_relaxed(disp + BCM6856_DSPTCHR_QDES_HEAD(6) + 8U),
++		   readl_relaxed(disp + BCM6856_DSPTCHR_QDES_HEAD(13) + 8U));
+ 	seq_printf(s, "DSPTCHR MSK_Q[0..7]: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+ 		   readl_relaxed(disp + BCM6856_DSPTCHR_MASK_MSK_Q(0)),
+ 		   readl_relaxed(disp + BCM6856_DSPTCHR_MASK_MSK_Q(1)),
+diff --git a/target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_pon_rx_policy.h b/target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_pon_rx_policy.h
+new file mode 100644
+index 0000000..e1504ad
+--- /dev/null
++++ b/target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_pon_rx_policy.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef _BCM6856_PON_RX_POLICY_H
++#define _BCM6856_PON_RX_POLICY_H
++
++/*
++ * Only callers with an active, configured PON may use this selector.
++ * Keep LAN and unrelated queues exactly as they were. Non-EPON keeps
++ * the upstream normal+exclusive configuration.
++ */
++static inline unsigned int
++bcm6856_pon_rx_vq_mask(unsigned int vq_en, bool epon, bool data_ready)
++{
++	unsigned int wan = 1U << BCM6856_DSPTCHR_WAN_VIQ_EXCL;
++
++	if (!epon || data_ready)
++		wan |= 1U << BCM6856_DSPTCHR_WAN_VIQ_NORM;
++	return (vq_en & ~BCM6856_DSPTCHR_WAN_VIQ_MASK) | wan;
++}
++
++#endif
+diff --git a/target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_xrdp_main.c b/target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_xrdp_main.c
+index 3168750..1a589ca 100644
+--- a/target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_xrdp_main.c
++++ b/target/linux/bcmbca/files-6.18/drivers/net/ethernet/broadcom/bcm6856_xrdp/bcm6856_xrdp_main.c
+@@ -42,6 +42,7 @@
+ #include <net/checksum.h>
+ 
+ #include "bcm6856_xrdp.h"
++#include "bcm6856_pon_rx_policy.h"
+ 
+ static bool load_rnr_fw;
+ module_param(load_rnr_fw, bool, 0444);
+@@ -2244,6 +2245,41 @@ static void bcm6856_rx_engine_update_locked(struct bcm6856_xrdp_priv *priv)
+ 	}
+ }
+ 
++/*
++ * TEWA 4-test: reserve the existing exclusive MPCP/OAM VIQ for discovery.
++ * Before an EPON registration and administrative pon0 open, do not
++ * admit ordinary WAN RX to VIQ6. Preserve all non-WAN VQ_EN bits.
++ * This is a receive-only isolation experiment, not a TX/safety change.
++ * Caller holds state_lock; take hw_lock in the same order as configure.
++ */
++static void bcm6856_pon_rx_gate_update_locked(struct bcm6856_xrdp_priv *priv)
++{
++	struct bcm6856_port *port = priv->ports[BCM6856_PORT_PON];
++	void __iomem *disp;
++	u32 old, next;
++	bool data_ready;
++
++	if (!priv->pon_configured ||
++	    (priv->pon_mode != BCM6856_XRDP_PON_EPON1G &&
++	     priv->pon_mode != BCM6856_XRDP_PON_EPON10G))
++		return;
++
++	data_ready = port && READ_ONCE(port->opened) &&
++		     READ_ONCE(port->link) && READ_ONCE(priv->pon_tx_en);
++	disp = bcm6856_dsptchr_regs(priv);
++	spin_lock_bh(&priv->hw_lock);
++	old = readl_relaxed(disp + BCM6856_DSPTCHR_VQ_EN);
++	next = bcm6856_pon_rx_vq_mask(old, true, data_ready);
++	if (old != next) {
++		writel_relaxed(next, disp + BCM6856_DSPTCHR_VQ_EN);
++		wmb();
++	}
++	spin_unlock_bh(&priv->hw_lock);
++	if (old != next)
++		dev_info(priv->dev, "TEWA 4-test EPON RX gate: VIQ6=%u VIQ13=1\n",
++			 data_ready ? 1U : 0U);
++}
++
+ /* ------------------------------------------------------------------
+  * net_device_ops
+  * ------------------------------------------------------------------ */
+@@ -2261,6 +2297,7 @@ static int bcm6856_ndo_open(struct net_device *ndev)
+ 		WRITE_ONCE(port->opened, true);
+ 		WRITE_ONCE(priv->open_ports_mask,
+ 			   priv->open_ports_mask | BIT(port->port_id));
++		bcm6856_pon_rx_gate_update_locked(priv);
+ 		bcm6856_rx_engine_update_locked(priv);
+ 		if (READ_ONCE(port->link))
+ 			netif_carrier_on(ndev);
+@@ -2364,6 +2401,8 @@ static int bcm6856_ndo_stop(struct net_device *ndev)
+ 	WRITE_ONCE(port->opened, false);
+ 	WRITE_ONCE(priv->open_ports_mask,
+ 		   priv->open_ports_mask & ~BIT(port->port_id));
++	if (port->is_pon)
++		bcm6856_pon_rx_gate_update_locked(priv);
+ 	bcm6856_rx_engine_update_locked(priv);
+ 	mutex_unlock(&priv->state_lock);
+ 
+@@ -4754,7 +4793,8 @@ static int bcm6856_do_pon_configure(enum bcm6856_xrdp_pon_mode mode, bool enable
+ 			       disp + BCM6856_DSPTCHR_MASK_NON_DLY_Q);
+ 	wmb();
+ 	v = readl_relaxed(disp + BCM6856_DSPTCHR_VQ_EN);
+-	writel_relaxed(v | BCM6856_DSPTCHR_WAN_VIQ_MASK,
++	/* On EPON enable only VIQ13 until real registration + pon0 open. */
++	writel_relaxed(bcm6856_pon_rx_vq_mask(v, is_epon, false),
+ 		       disp + BCM6856_DSPTCHR_VQ_EN);
+ 
+ 	/* 6. Populate Core 0 RX_FLOW_TABLE[0..255] -> virtual_port=6 (pon0) */
+@@ -4873,6 +4913,7 @@ static int bcm6856_do_pon_set_link(bool up, u32 speed_mbps)
+ 
+ 	/* R-NETDEV-01: never flap carrier when state & speed are unchanged */
+ 	if (prev_up == up && (!up || prev_speed == (int)speed_mbps)) {
++		bcm6856_pon_rx_gate_update_locked(priv);
+ 		mutex_unlock(&priv->state_lock);
+ 		mutex_unlock(&bcm6856_offload_lock);
+ 		return 0;
+@@ -4886,6 +4927,7 @@ static int bcm6856_do_pon_set_link(bool up, u32 speed_mbps)
+ 	port->speed = up ? (int)speed_mbps : SPEED_UNKNOWN;
+ 	port->duplex = up ? DUPLEX_FULL : DUPLEX_UNKNOWN;
+ 	spin_unlock_bh(&priv->tx_lock);
++	bcm6856_pon_rx_gate_update_locked(priv);
+ 
+ 	if (up != prev_up) {
+ 		if (up)
