@@ -34,7 +34,7 @@ jobs:
       - name: Apply 4-test RX isolation patch and run host policy regression
         run: |
           set -eux
-          echo 'b34fec988589c59d384227341e8c4d833df7ee911a15f83ec0f85dc8e040b58  test/tewa-4-test/rx-isolation.patch' | sha256sum -c -
+          echo 'b34fec988589c59d384227341e8c4d833df7ee911a15f83efc0f85dc8e040b58  test/tewa-4-test/rx-isolation.patch' | sha256sum -c -
           git apply --check test/tewa-4-test/rx-isolation.patch
           git apply test/tewa-4-test/rx-isolation.patch
           git diff --check
